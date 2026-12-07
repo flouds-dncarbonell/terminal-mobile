@@ -21,6 +21,8 @@ let projects = [],
   selectedWindow = "";
 let socket,
   retryTimer,
+  connectionTimer,
+  commandTimer,
   toastTimer,
   stopped = false,
   connecting = false,
@@ -30,6 +32,9 @@ let terminalReady = false,
   terminalGeneration = 0,
   opening = false,
   directoryGeneration = 0;
+let resumeNeeded = false;
+let stateUnavailable = false;
+let retryingState = false;
 let alerts = [], alertSignature = "";
 let quotaVisible = false, quotaSnapshot = null, quotaBusy = false, quotaSaving = false,
   quotaFetchedAt = 0, quotaDrag = null;
@@ -45,10 +50,19 @@ function pendingAlerts() {
 }
 function alertLabel(alert) {
   const project = projects.find((project) => project.path === alert.project);
-  const window = project?.windows.find((window) => window.id === alert.window);
-  const siblings = project?.windows.filter((item) => item.name === alert.name) || [];
-  const number = siblings.length > 1 ? " " + (siblings.indexOf(window) + 1) : "";
-  return `${alert.name}${number} · ${project?.name || alert.project.split("/").pop()}`;
+  const target = project?.windows.find((item) => item.id === alert.window);
+  return `${target ? terminalLabel(project, target) : alert.name} · ${project?.name || alert.project.split("/").pop()}`;
+}
+function openAlertTerminal(alert, dialog) {
+  const project = projects.find((item) => item.path === alert.project);
+  if (!project?.windows.some((item) => item.id === alert.window)) {
+    toast("Este terminal já foi encerrado.");
+    return;
+  }
+  dialog.close();
+  selectedProject = project.path;
+  localStorage.setItem("project", selectedProject);
+  selectWindow(alert.window);
 }
 function alertDot(label) {
   const dot = document.createElement("span");
@@ -90,12 +104,7 @@ function renderAlerts() {
     if (projects.some((project) => project.windows.some((window) => window.id === alert.window))) {
       const open = document.createElement("button");
       open.textContent = "Abrir terminal";
-      open.onclick = () => {
-        selectedProject = alert.project;
-        localStorage.setItem("project", selectedProject);
-        selectWindow(alert.window);
-        $("attention-dialog").close();
-      };
+      open.onclick = () => openAlertTerminal(alert, $("attention-dialog"));
       actions.append(open);
     }
     const dismiss = document.createElement("button");
@@ -771,48 +780,66 @@ $("quota-refresh").onclick = () => refreshQuotas(true);
 function currentProject() {
   return projects.find((p) => p.path === selectedProject);
 }
+function terminalLabel(project, terminalWindow) {
+  if (terminalWindow.alias) return terminalWindow.alias;
+  const siblings = project.windows.filter((item) => item.name === terminalWindow.name);
+  const index = siblings.findIndex((item) => item.id === terminalWindow.id);
+  return terminalWindow.name + (siblings.length > 1 ? ` ${index + 1}` : "");
+}
+function renderTabs(project) {
+  const list = $("tabs");
+  const focusedTab = list.contains(document.activeElement) ? document.activeElement : null;
+  const existing = new Map([...list.children].map((button) => [button.dataset.window, button]));
+  const alerted = new Set(pendingAlerts().map((alert) => alert.window));
+  const projectWindows = project?.windows || [];
+  projectWindows.forEach((terminalWindow, index) => {
+    const { id, agent, alias, name } = terminalWindow;
+    const button = existing.get(id) || document.createElement("button");
+    existing.delete(id);
+    button.dataset.window = id;
+    const active = !quotaVisible && selectedWindow === id;
+    const label = terminalLabel(project, terminalWindow);
+    const signature = JSON.stringify([agent, alias, name, label, active, alerted.has(id)]);
+    if (button.dataset.signature !== signature) {
+      button.dataset.signature = signature;
+      button.className = "tab" + (active ? " active" : "");
+      button.setAttribute("aria-current", active ? "page" : "false");
+      const title = document.createElement("span");
+      title.className = "tab-label";
+      title.textContent = label;
+      button.replaceChildren(agentLogo(agent), title);
+      if (alerted.has(id)) button.append(alertDot("Alerta neste terminal"));
+      if (active) {
+        const more = document.createElement("span");
+        more.className = "tab-more";
+        more.setAttribute("aria-hidden", "true");
+        more.textContent = "⌄";
+        button.append(more);
+        button.setAttribute("aria-haspopup", "dialog");
+        button.setAttribute("aria-label", label + ", opções do terminal");
+      } else {
+        button.removeAttribute("aria-haspopup");
+        button.removeAttribute("aria-label");
+      }
+    }
+    button.onclick = () => {
+      const current = currentProject();
+      const target = current?.windows.find((item) => item.id === id);
+      if (!target) return;
+      if (!quotaVisible && selectedWindow === id) openWindowSheet(target, terminalLabel(current, target));
+      else selectWindow(id);
+    };
+    if (list.children[index] !== button) list.insertBefore(button, list.children[index] || null);
+  });
+  for (const button of existing.values()) button.remove();
+  if (focusedTab && document.activeElement !== focusedTab) {
+    (list.contains(focusedTab) ? focusedTab : list.querySelector(".active") || $("add-tab")).focus();
+  }
+}
 function render() {
   const project = currentProject();
-  $("project-name").textContent = project?.name || "Escolha um projeto";
-  $("tabs").replaceChildren();
-  const counts = {};
-  for (const window of project?.windows || []) {
-    counts[window.name] = (counts[window.name] || 0) + 1;
-  }
-  const indices = {};
-  for (const window of project?.windows || []) {
-    const button = document.createElement("button");
-    button.className = "tab" + (!quotaVisible && selectedWindow === window.id ? " active" : "");
-    button.setAttribute(
-      "aria-current",
-      !quotaVisible && selectedWindow === window.id ? "page" : "false",
-    );
-    button.append(agentLogo(window.agent), window.name);
-    if (counts[window.name] > 1) {
-      const number = document.createElement("span");
-      number.className = "tab-number";
-      indices[window.name] = (indices[window.name] || 0) + 1;
-      number.textContent = indices[window.name];
-      button.append(number);
-    }
-    if (pendingAlerts().some((alert) => alert.window === window.id))
-      button.append(alertDot("Alerta neste terminal"));
-    // A second tap on the open tab offers to close it.
-    if (!quotaVisible && selectedWindow === window.id) {
-      const more = document.createElement("span");
-      more.className = "tab-more";
-      more.setAttribute("aria-hidden", "true");
-      more.textContent = "⌄";
-      button.append(more);
-      button.setAttribute("aria-haspopup", "dialog");
-      button.setAttribute("aria-label", button.textContent.replace("⌄", "") + ", opções do terminal");
-    }
-    const label = window.name + (counts[window.name] > 1 ? " " + indices[window.name] : "");
-    button.addEventListener("click", () =>
-      !quotaVisible && selectedWindow === window.id ? openWindowSheet(window, label) : selectWindow(window.id),
-    );
-    $("tabs").append(button);
-  }
+  $("project-name").textContent = stateUnavailable ? "Computador indisponível" : project?.name || "Escolha um projeto";
+  renderTabs(project);
   const empty = !project?.windows.length;
   $("empty").hidden = quotaVisible || !empty;
   $("terminal").hidden = quotaVisible || empty;
@@ -824,18 +851,24 @@ function render() {
   $("reconnect").hidden = quotaVisible || empty || terminalReady;
   updateInputState();
   if (empty) {
-    $("reconnect").hidden = true;
-    $("connection").textContent = "Sem terminal";
+    $("reconnect").hidden = quotaVisible || !stateUnavailable;
+    $("connection").textContent = stateUnavailable ? "Sem conexão" : "Sem terminal";
     $("connection").classList.remove("online");
   }
   fitTerminal();
   renderAlerts();
 }
 let closingWindow = null;
+let windowSheetVersion = 0;
 function openWindowSheet(window, label) {
+  windowSheetVersion++;
   closingWindow = window.id;
   $("window-project").textContent = (currentProject()?.name || "").toUpperCase();
   $("window-heading").textContent = label;
+  $("window-alias").value = window.alias || "";
+  $("window-alias").disabled = false;
+  $("window-alias-save").disabled = false;
+  $("window-alias-status").textContent = "";
   $("window-close-copy").textContent =
     window.agent === "shell"
       ? "O shell e qualquer comando em execução nesta aba serão encerrados."
@@ -843,6 +876,43 @@ function openWindowSheet(window, label) {
   $("window-close").disabled = false;
   $("window-dialog").showModal();
 }
+$("window-alias-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const identity = closingWindow;
+  const sheetVersion = windowSheetVersion;
+  const input = $("window-alias");
+  const save = $("window-alias-save");
+  const status = $("window-alias-status");
+  const isCurrentSheet = () => $("window-dialog").open && sheetVersion === windowSheetVersion;
+  const alias = input.value.trim();
+  if ([...alias].length > 40) {
+    status.textContent = "Use até 40 caracteres para o apelido.";
+    return;
+  }
+  input.disabled = save.disabled = $("window-close").disabled = true;
+  status.textContent = "Salvando apelido…";
+  try {
+    const result = await api(`/api/windows/${encodeURIComponent(identity)}/alias`, {
+      method: "PATCH",
+      body: JSON.stringify({ alias }),
+    });
+    const project = projects.find((item) => item.windows.some((target) => target.id === identity));
+    const target = project?.windows.find((item) => item.id === identity);
+    if (target) {
+      target.alias = result.alias;
+      render();
+      if (isCurrentSheet()) $("window-heading").textContent = terminalLabel(project, target);
+    }
+    if (isCurrentSheet()) {
+      input.value = result.alias;
+      status.textContent = result.alias ? "Apelido salvo." : "Nome padrão restaurado.";
+    }
+  } catch (error) {
+    if (isCurrentSheet()) status.textContent = error.message;
+  } finally {
+    if (isCurrentSheet()) input.disabled = save.disabled = $("window-close").disabled = false;
+  }
+};
 $("window-close").onclick = async () => {
   const identity = closingWindow;
   $("window-close").disabled = true;
@@ -860,32 +930,72 @@ $("window-close").onclick = async () => {
     toast(error.message);
   }
 };
+const projectCollator = new Intl.Collator("pt-BR", { sensitivity: "base" });
+let projectListSignature;
 function renderProjects() {
-  $("projects").replaceChildren();
-  for (const project of projects) {
+  const pending = pendingAlerts();
+  const shortcuts = pending.filter((alert) => projects.some((project) =>
+    project.path === alert.project && project.windows.some((item) => item.id === alert.window),
+  )).sort((first, second) => second.since - first.since).slice(0, 3);
+  const sorted = [...projects].sort((first, second) =>
+    projectCollator.compare(first.name, second.name) || first.path.localeCompare(second.path),
+  );
+  const signature = JSON.stringify([selectedProject, sorted.map((project) => [project.path, project.name, project.windows.length]),
+    pending.map((alert) => [alert.id, alert.project]), shortcuts.map((alert) => [alert.id, alertLabel(alert), alert.message])]);
+  if (signature === projectListSignature) return;
+  projectListSignature = signature;
+  $("project-alerts").hidden = !shortcuts.length;
+  $("project-alert-list").replaceChildren(...shortcuts.map((alert) => {
     const button = document.createElement("button");
-    button.className =
-      "project-row" + (project.path === selectedProject ? " active" : "");
-    const text = document.createElement("span"),
-      name = document.createElement("strong"),
-      path = document.createElement("small"),
-      count = document.createElement("span");
-    name.textContent = project.name;
-    path.textContent = project.path.replace(/^\/home\/[^/]+/, "~");
-    text.append(name, path);
-    count.className = "project-count";
-    count.textContent = project.windows.length + " abas";
-    const pending = pendingAlerts().filter((alert) => alert.project === project.path).length;
-    if (pending) {
-      count.append(document.createElement("br"), document.createTextNode(`${pending} alerta${pending > 1 ? "s" : ""}`));
-    }
-    button.append(text, count);
-    button.onclick = () => {
-      selectProject(project.path);
-      $("project-dialog").close();
-    };
-    $("projects").append(button);
+    const label = document.createElement("strong");
+    const reason = document.createElement("small");
+    button.className = "project-row";
+    label.textContent = alertLabel(alert);
+    reason.textContent = alert.message;
+    const copy = document.createElement("span");
+    copy.append(label, reason);
+    button.append(copy);
+    button.onclick = () => openAlertTerminal(alert, $("project-dialog"));
+    return button;
+  }));
+  $("projects").replaceChildren();
+  for (const [heading, hasTerminals] of [["Com terminais abertos", true], ["Sem terminais abertos", false]]) {
+    const group = sorted.filter((project) => Boolean(project.windows.length) === hasTerminals);
+    if (!group.length) continue;
+    const title = document.createElement("h3");
+    title.className = "project-group-heading";
+    title.textContent = heading;
+    $("projects").append(title, ...group.map((project) => projectRow(project, pending)));
   }
+}
+$("project-alert-all").onclick = () => {
+  $("project-dialog").close();
+  $("attention-dialog").showModal();
+};
+function projectRow(project, pendingAlerts) {
+  const button = document.createElement("button");
+  button.className =
+    "project-row" + (project.path === selectedProject ? " active" : "");
+  const text = document.createElement("span"),
+    name = document.createElement("strong"),
+    path = document.createElement("small"),
+    count = document.createElement("span");
+  name.textContent = project.name;
+  path.textContent = project.path.replace(/^\/home\/[^/]+/, "~");
+  text.append(name, path);
+  count.className = "project-count";
+  count.textContent = project.windows.length + (project.windows.length === 1 ? " aba" : " abas");
+  button.setAttribute("aria-current", project.path === selectedProject ? "true" : "false");
+  const pending = pendingAlerts.filter((alert) => alert.project === project.path).length;
+  if (pending) {
+    count.append(document.createElement("br"), document.createTextNode(`${pending} alerta${pending > 1 ? "s" : ""}`));
+  }
+  button.append(text, count);
+  button.onclick = () => {
+    selectProject(project.path);
+    $("project-dialog").close();
+  };
+  return button;
 }
 function selectProject(path) {
   quotaVisible = false;
@@ -907,7 +1017,9 @@ function disconnect() {
   updateInputState();
   connecting = false;
   terminalGeneration++;
+  cancelCommand();
   clearTimeout(retryTimer);
+  clearTimeout(connectionTimer);
   if (socket) {
     socket.onclose = null;
     socket.close();
@@ -934,10 +1046,12 @@ function selectWindow(identity) {
 }
 function connect() {
   if (!selectedWindow || stopped) return;
+  cancelCommand();
   clearTimeout(retryTimer);
   connecting = true;
   terminalReady = false;
   const generation = ++terminalGeneration;
+  clearTimeout(connectionTimer);
   $("connection").textContent = "Conectando";
   $("connection").classList.remove("online");
   updateInputState();
@@ -946,6 +1060,15 @@ function connect() {
   );
   socket = ws;
   ws.binaryType = "arraybuffer";
+  // A suspended WebKit connection can remain CONNECTING without firing close.
+  connectionTimer = setTimeout(() => {
+    if (generation !== terminalGeneration || terminalReady) return;
+    disconnect();
+    $("connection").textContent = "Reconectando";
+    $("connection").classList.remove("online");
+    $("reconnect").hidden = quotaVisible;
+    retryTimer = setTimeout(() => connect(), 2500);
+  }, 10000);
   ws.onopen = () => {
     if (generation !== terminalGeneration) {
       ws.close();
@@ -970,6 +1093,7 @@ function connect() {
         : new Uint8Array(event.data);
     const command = String.fromCharCode(data[0]);
     if (command === "0") {
+      clearTimeout(connectionTimer);
       terminal.write(data.subarray(1));
       terminalReady = true;
       connecting = false;
@@ -983,8 +1107,10 @@ function connect() {
   };
   ws.onclose = () => {
     if (generation !== terminalGeneration) return;
+    clearTimeout(connectionTimer);
     connecting = false;
     terminalReady = false;
+    cancelCommand();
     updateInputState();
     $("connection").textContent = navigator.onLine
       ? "Reconectando"
@@ -993,7 +1119,7 @@ function connect() {
     $("reconnect").hidden = quotaVisible;
     retryTimer = setTimeout(async () => {
       await refresh(false);
-      if (selectedWindow) connect();
+      if (generation === terminalGeneration && selectedWindow) connect();
     }, 2500);
   };
   ws.onerror = () => ws.close();
@@ -1001,6 +1127,8 @@ function connect() {
 async function refresh(initial = false) {
   try {
     const state = await api("/api/state");
+    stateUnavailable = false;
+    $("reconnect-text").textContent = "Reconectando ao computador…";
     projects = state.projects;
     alerts = state.alerts || [];
     if (!projects.some((p) => p.path === selectedProject))
@@ -1014,10 +1142,11 @@ async function refresh(initial = false) {
     } else render();
     if ($("project-dialog").open) renderProjects();
   } catch (error) {
-    if (initial) {
-      $("project-name").textContent = "Computador indisponível";
-      $("reconnect").hidden = false;
-      toast(error.message);
+    if (initial || stateUnavailable) {
+      stateUnavailable = true;
+      $("reconnect-text").textContent = "Não foi possível carregar os projetos.";
+      render();
+      if (initial) toast(error.message);
     }
   }
 }
@@ -1102,12 +1231,21 @@ document.querySelectorAll("[data-key]").forEach((button) => {
 });
 // Agents treat text and Enter arriving together as a paste, so the command is
 // typed first and submitted a moment later.
+function cancelCommand() {
+  clearTimeout(commandTimer);
+  commandTimer = undefined;
+}
 document.querySelectorAll("[data-command]").forEach((button) => {
   button.addEventListener("pointerdown", (e) => e.preventDefault());
   button.onclick = () => {
-    if (!sendInput(button.dataset.command)) return;
+    if (commandTimer || !sendInput(button.dataset.command)) return;
+    const origin = socket;
+    const generation = terminalGeneration;
     terminal.focus();
-    setTimeout(() => sendInput("\r"), 150);
+    commandTimer = setTimeout(() => {
+      commandTimer = undefined;
+      if (socket === origin && terminalGeneration === generation && terminalReady && origin.readyState === WebSocket.OPEN) sendInput("\r");
+    }, 150);
   };
 });
 function changeFont(delta) {
@@ -1227,7 +1365,19 @@ $("choose-folder").onclick = async () => {
     toast(error.message);
   }
 };
-$("retry").onclick = () => {
+$("retry").onclick = async () => {
+  if (!selectedWindow) {
+    if (retryingState) return;
+    retryingState = true;
+    $("retry").disabled = true;
+    try {
+      await refresh(true);
+    } finally {
+      retryingState = false;
+      $("retry").disabled = false;
+    }
+    return;
+  }
   disconnect();
   connect();
 };
@@ -1240,23 +1390,32 @@ function viewport() {
 window.visualViewport?.addEventListener("resize", viewport);
 window.addEventListener("resize", viewport);
 viewport();
-window.addEventListener("online", () => {
-  if (!terminalReady) {
+function resumeTerminal() {
+  if (document.hidden) return;
+  const reconnect = resumeNeeded || (!terminalReady && !connecting);
+  resumeNeeded = false;
+  if (reconnect) {
     disconnect();
+    // ttyd sends a fresh screen on attach; discard the previous screen first.
+    terminal.reset();
     connect();
   }
   refresh();
+  if (quotaVisible) refreshQuotas();
+  fitTerminal();
+}
+window.addEventListener("online", () => {
+  resumeNeeded = true;
+  resumeTerminal();
+});
+window.addEventListener("offline", () => { resumeNeeded = true; });
+window.addEventListener("pagehide", () => { resumeNeeded = true; });
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted || resumeNeeded) resumeTerminal();
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
-    refresh();
-    if (quotaVisible) refreshQuotas();
-    if (!terminalReady && !connecting) {
-      disconnect();
-      connect();
-    }
-    fitTerminal();
-  }
+  if (document.hidden) resumeNeeded = true;
+  else resumeTerminal();
 });
 window.addEventListener("beforeinstallprompt", (event) => {
   event.preventDefault();
@@ -1414,7 +1573,7 @@ const launchTarget = location.search ? location.href : "";
 if (launchTarget) history.replaceState(null, "", "/");
 refresh(true).then(() => launchTarget && openTarget(launchTarget));
 setInterval(() => {
-  if (!document.hidden) refresh();
+  if (!document.hidden && !retryingState) refresh();
 }, 5000);
 // Hidden panel: refresh slowly, only to keep the reset-credit countdown current.
 let quotaBackgroundAt = Date.now();

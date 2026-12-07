@@ -54,9 +54,15 @@ Abra `https://SEU_IP:7682/`. O HTTP em `http://SEU_IP:7681/` também existe para
 
 O servidor escuta em todas as interfaces nas portas 7681/7682; ttyd fica apenas em `127.0.0.1:17682` e 9router em `127.0.0.1:20128`. Para um proxy privado, use `./serve.sh --host 127.0.0.1`; `tailscale serve` pode fornecer HTTPS confiável. Não publique essas portas diretamente na internet.
 
+Após o login por Basic Auth, o navegador recebe uma sessão de 30 dias em cookie HttpOnly e SameSite=Strict (Secure em HTTPS). Ela autentica também as reconexões WebSocket ao trocar de projeto, inclusive no iOS. Alterar `credentials` e reiniciar o servidor invalida as sessões existentes.
+
+Ao voltar do segundo plano ou recuperar a rede, o painel reconecta o terminal mantendo o projeto e a aba selecionados. Conexões sem resposta inicial são repetidas automaticamente. Os ícones de instalação e o manifesto são públicos, pois o iOS/iPadOS pode buscá-los sem as credenciais; o painel, as APIs e o terminal continuam exigindo login. Se um atalho antigo do iPad ficou sem ícone, remova apenas o atalho da tela inicial, reabra o endereço no Safari e use Adicionar à Tela de Início novamente.
+
 **Este painel oferece acesso ao shell do usuário do serviço.** As novas abas Codex usam `--sandbox danger-full-access --ask-for-approval never` e as novas abas Claude usam `--dangerously-skip-permissions`. Os agentes podem alterar arquivos e acessar a rede sem confirmação. Use uma conta de sistema e projetos adequados a esse nível de acesso. O login é compartilhado, sem isolamento entre usuários.
 
 ## Uso
+
+O seletor lista projetos com terminais abertos primeiro, em ordem alfabética dentro de cada grupo. A seção “Precisa de você” abre diretamente a aba de até três alertas recentes. Toque na aba ativa para editar seu apelido: ele aparece nos outros aparelhos e dura enquanto aquela janela existir. Salvar o campo vazio restaura o nome padrão.
 
 Escolha uma pasta no seletor de projetos e toque em `+` para abrir Codex, Claude ou shell. Toque no terminal para digitar; a barra inferior oferece teclas auxiliares. `Ctrl Z` suspende o agente e `fg` o retoma. O Codex usa `--no-alt-screen` para manter histórico rolável. O clipe adiciona até 8 arquivos/20 MB à conversa, sem enviar a mensagem automaticamente.
 
@@ -83,7 +89,7 @@ Para notificações de conclusão/perguntas, conecte `notify_hook.py` aos hooks 
 Testes isolados de autenticação, origem, confinamento, transferências, anexos, quotas e inicialização do roteador:
 
 ```bash
-venv/bin/python -m unittest verify_project_files verify_attachments verify_quota verify_router_dependency
+venv/bin/python -m unittest verify_auth verify_project_files verify_attachments verify_quota verify_router_dependency
 node verify_router_autoping.cjs
 ```
 

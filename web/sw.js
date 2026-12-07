@@ -1,4 +1,4 @@
-const CACHE = "terminal-local-v34";
+const CACHE = "terminal-local-v37";
 const SHELL = [
   "/",
   "/assets/style.css",
@@ -14,6 +14,8 @@ const SHELL = [
   "/assets/vendor/display.ttf",
   "/assets/icon-192.png",
   "/assets/icon-512.png",
+  "/apple-touch-icon.png",
+  "/apple-touch-icon-167.png",
   "/manifest.webmanifest",
 ];
 self.addEventListener("install", (event) => {

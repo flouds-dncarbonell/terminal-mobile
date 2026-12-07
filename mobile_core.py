@@ -1,4 +1,5 @@
 """Shared tmux operations for the mobile UI and interactive shell commands."""
+import base64
 import fcntl
 import json
 import os
@@ -115,23 +116,35 @@ def create_window(path, agent, args=(), cwd=None):
 
 
 def windows():
-    raw = tmux('list-windows', '-t', SESSION, '-F', '#{window_id}\t#{window_name}\t#{@project_path}\t#{@agent}\t#{pane_current_path}\t#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_dead_status}\t#{@mobile_exit_code}\t#{@mobile_exit_pid}\tEND', check=False)
+    raw = tmux('list-windows', '-t', SESSION, '-F', '#{window_id}\t#{window_name}\t#{@project_path}\t#{@agent}\t#{pane_current_path}\t#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_dead_status}\t#{@mobile_exit_code}\t#{@mobile_exit_pid}\t#{@mobile_alias}\tEND', check=False)
     result = []
     for line in raw.splitlines():
         fields = line.split('\t')
-        if len(fields) != 12:
+        if len(fields) != 13:
             continue
-        identity, name, path, agent, cwd, pane, pid, dead, dead_status, exit_code, exit_pid = fields[:-1]
+        identity, name, path, agent, cwd, pane, pid, dead, dead_status, exit_code, exit_pid, encoded_alias = fields[:-1]
+        try:
+            alias = base64.urlsafe_b64decode(encoded_alias).decode()
+        except ValueError:
+            alias = ''
         if not path:
             path = cwd
             tmux('set-option', '-w', '-t', identity, '@project_path', path)
         if not agent:
             agent = 'codex' if 'codex' in name.lower() else 'claude' if 'claude' in name.lower() else 'shell'
             tmux('set-option', '-w', '-t', identity, '@agent', agent)
-        result.append({'id': identity, 'name': name, 'agent': agent, 'path': path,
+        result.append({'id': identity, 'name': name, 'agent': agent, 'path': path, 'alias': alias,
                        'pane': pane, 'pid': int(pid or 0), 'dead': dead == '1',
                        'exit_code': exit_code or dead_status, 'exit_pid': int(exit_pid or 0)})
     return result
+
+
+def set_window_alias(identity, alias):
+    if alias:
+        encoded = base64.urlsafe_b64encode(alias.encode()).decode()
+        tmux('set-option', '-w', '-t', identity, '@mobile_alias', encoded)
+    else:
+        tmux('set-option', '-wu', '-t', identity, '@mobile_alias')
 
 
 def state():

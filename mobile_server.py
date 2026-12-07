@@ -3,16 +3,18 @@ import asyncio
 import base64
 from datetime import datetime
 import hmac
+import hashlib
 import json
 import logging
 import os
 from pathlib import Path
 import ssl
 import subprocess
+import time
 from urllib.parse import urlencode
 
 from aiohttp import web, ClientSession, BasicAuth, WSMsgType
-from mobile_core import BASE, DEFAULT_PROJECT, create_window, project_path, save_project, state, windows, configure_session, tmux
+from mobile_core import BASE, DEFAULT_PROJECT, create_window, project_path, save_project, state, windows, configure_session, set_window_alias, tmux
 from attention import AttentionMonitor
 from router_dependency import ensure_router, RouterUnavailable
 from quota import QuotaService
@@ -22,6 +24,31 @@ import attachments
 
 log = logging.getLogger('mobile')
 WEB = BASE / 'web'
+SESSION_COOKIE = 'terminal_mobile_session'
+SESSION_AGE = 30 * 24 * 60 * 60
+APPLE_ICONS = {
+    '/apple-touch-icon.png': 'apple-touch-icon.png',
+    '/apple-touch-icon-precomposed.png': 'apple-touch-icon.png',
+    '/apple-touch-icon-167.png': 'apple-touch-icon-167.png',
+}
+PUBLIC_PWA_ASSETS = frozenset({
+    *APPLE_ICONS, '/manifest.webmanifest',
+    '/assets/icon-192.png', '/assets/icon-512.png', '/assets/icon.svg',
+})
+
+
+def session_signature(credential, expires):
+    return hmac.new(credential.encode(), f'terminal-mobile-session:{expires}'.encode(), hashlib.sha256).hexdigest()
+
+
+def valid_session(credential, token):
+    expires, separator, signature = token.partition('.')
+    try:
+        remaining = int(expires) - time.time()
+    except ValueError:
+        return False
+    return (separator == '.' and 0 < remaining <= SESSION_AGE
+            and hmac.compare_digest(signature.encode(), session_signature(credential, expires).encode()))
 
 
 @web.middleware
@@ -31,9 +58,13 @@ async def authenticated(request, handler):
         decoded = base64.b64decode(encoded, validate=True).decode()
     except (ValueError, UnicodeError):
         decoded = ''
-    if not hmac.compare_digest(decoded.encode(), request.app['credential'].encode()):
+    credential = request.app['credential']
+    # Home-screen icon fetches on iOS/iPadOS may omit login cookies and Basic Auth.
+    public_asset = request.method in {'GET', 'HEAD'} and request.path in PUBLIC_PWA_ASSETS
+    has_session = valid_session(credential, request.cookies.get(SESSION_COOKIE, ''))
+    if not public_asset and not has_session and not hmac.compare_digest(decoded.encode(), credential.encode()):
         return web.Response(status=401, headers={'WWW-Authenticate': 'Basic realm="Terminal local", charset="UTF-8"'})
-    if request.method != 'GET' or request.path == '/terminal/ws':
+    if not public_asset and (request.method != 'GET' or request.path == '/terminal/ws'):
         origins = {f'{request.scheme}://{request.host}'}
         # `tailscale serve` terminates HTTPS and proxies plain HTTP to this server.
         if request.host.endswith('.ts.net'):
@@ -49,6 +80,14 @@ async def authenticated(request, handler):
     except subprocess.CalledProcessError as error:
         log.exception('tmux operation failed')
         return web.json_response({'error': 'Não foi possível abrir o terminal. Tente novamente.'}, status=500)
+    # WebKit may omit cached Basic credentials on a new WebSocket handshake.
+    # Establish a persistent session on the page/API response before connecting.
+    # Prepared WebSocket responses have already sent their headers.
+    if not response.prepared and not has_session and not public_asset:
+        expires = str(int(time.time()) + SESSION_AGE)
+        response.set_cookie(SESSION_COOKIE, f'{expires}.{session_signature(credential, expires)}',
+                            max_age=SESSION_AGE, httponly=True, samesite='Strict',
+                            secure=request.secure or request.host.endswith('.ts.net'), path='/')
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['X-Frame-Options'] = 'SAMEORIGIN' if request.path.startswith('/api/files/raw/') else 'DENY'
     response.headers['Referrer-Policy'] = 'same-origin'
@@ -261,6 +300,23 @@ async def delete_window(request):
     await asyncio.to_thread(push.clear, f'term:{identity}')
     return web.json_response({})
 
+async def update_window_alias(request):
+    body = await request.json()
+    alias = body.get('alias') if isinstance(body, dict) else None
+    if not isinstance(alias, str):
+        raise ValueError('Informe o apelido da aba.')
+    alias = alias.strip()
+    if len(alias) > 40 or any(ord(char) < 32 or 127 <= ord(char) < 160 or 0xD800 <= ord(char) <= 0xDFFF for char in alias):
+        raise ValueError('Use até 40 caracteres em uma só linha para o apelido.')
+    identity = request.match_info['window']
+    if identity not in {window['id'] for window in await asyncio.to_thread(windows)}:
+        return web.json_response({'error': 'Este terminal já foi encerrado.'}, status=404)
+    try:
+        await asyncio.to_thread(set_window_alias, identity, alias)
+    except subprocess.CalledProcessError:
+        return web.json_response({'error': 'Não foi possível salvar o apelido. Tente novamente.'}, status=500)
+    return web.json_response({'alias': alias})
+
 async def leave_scrollback(request):
     identity = request.match_info['window']
     if identity not in {window['id'] for window in await asyncio.to_thread(windows)}:
@@ -302,6 +358,10 @@ async def websocket(request):
 
 async def page(request):
     return web.FileResponse(WEB / 'index.html', headers={'Cache-Control': 'no-cache'})
+
+
+async def apple_icon(request):
+    return web.FileResponse(WEB / APPLE_ICONS[request.path], headers={'Cache-Control': 'no-cache'})
 
 
 async def root_certificate(request):
@@ -392,11 +452,14 @@ async def run(args):
     attachments.register(app)
     app.router.add_post('/api/projects', new_project)
     app.router.add_post('/api/windows', new_window)
+    app.router.add_patch('/api/windows/{window}/alias', update_window_alias)
     app.router.add_post('/api/windows/{window}/bottom', leave_scrollback)
     app.router.add_delete('/api/windows/{window}', delete_window)
     app.router.add_get('/terminal/ws', websocket)
     app.router.add_get('/ca.crt', root_certificate)
     app.router.add_static('/assets/', WEB)
+    for icon_path in APPLE_ICONS:
+        app.router.add_get(icon_path, apple_icon)
     app.router.add_get('/sw.js', lambda r: web.FileResponse(WEB / 'sw.js', headers={'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/'}))
     app.router.add_get('/manifest.webmanifest', lambda r: web.FileResponse(WEB / 'manifest.webmanifest', headers={'Content-Type': 'application/manifest+json'}))
     runner = web.AppRunner(app, access_log=None)

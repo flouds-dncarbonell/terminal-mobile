@@ -203,6 +203,12 @@ button.primary {
   min-height: 34px;
   border-radius: 8px;
 }
+.tab-label {
+  max-width: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .tab .tab-number {
   font-family: Plex, monospace;
   font-size: 11px;
@@ -686,6 +692,10 @@ button.primary {
 .file-title small { display: block; font: 10px/1.7 Plex, monospace; color: var(--muted); }
 #file-mode { font-size: 12px; }
 .file-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.file-media-nav { display: flex; align-items: center; justify-content: center; gap: 16px; flex: none; }
+.file-media-nav button { min-width: 44px; min-height: 44px; color: var(--accent); font-size: 24px; }
+.file-media-nav button:disabled { opacity: .35; }
+#file-media-position { font: 12px/1.5 Plex, monospace; color: var(--muted); }
 .file-source { margin: 0; padding: 16px 8px; font: 12px/1.7 Plex, monospace; tab-size: 2; color: var(--ink); min-height: 100%; }
 .file-markdown { padding: 8px 8px 32px; font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; }
 .file-markdown > :first-child { margin-top: 8px; }
@@ -742,6 +752,24 @@ button.primary {
   gap: 8px;
   margin-bottom: 16px;
 }
+.project-group-heading,
+.project-alert-heading h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.project-group-heading:not(:first-child) { margin-top: 8px; }
+.project-alerts { color: var(--accent); }
+.project-alert-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.project-alert-heading button { min-height: 44px; padding: 0 12px; }
+.project-alerts .project-row { min-height: 58px; }
+.project-alerts .project-row strong { font-size: 15px; overflow-wrap: anywhere; }
 .project-row {
   display: flex;
   gap: 12px;
@@ -1012,6 +1040,16 @@ button.primary {
   font-size: 15px;
   line-height: 1.5;
 }
+.window-alias-form {
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.window-alias-form label { display: block; margin-bottom: 8px; }
+.window-alias-form .path-form { margin-bottom: 4px; }
+.window-alias-form input { min-height: 44px; font-size: 16px; }
+.window-alias-form p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.window-alias-form #window-alias-status { color: var(--accent); }
 .close-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;

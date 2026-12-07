@@ -5,6 +5,7 @@
   let project = "", projectName = "", requestedPath = ".", folder = null, file = null, showHidden = false, source = false;
   let directoryGeneration = 0, fileGeneration = 0, libraries;
   let uploadJob = null, uploadTarget = null;
+  let mediaGesture = null, suppressMediaClickUntil = 0;
   const folderIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>';
   const documentIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Zm0 0v6h6M8 13h8M8 17h5"/></svg>';
   const rawURL = (token, path) => `/api/files/raw/${token}/${path.split("/").map(encodeURIComponent).join("/")}`;
@@ -34,6 +35,8 @@
   }
 
   function clearMedia() {
+    mediaGesture = null;
+    $("file-media-nav").hidden = true;
     // Stop playback and release the connection before dropping the element.
     for (const element of $("file-media").querySelectorAll("video, audio, img")) {
       if (element.pause) element.pause();
@@ -58,6 +61,7 @@
   }
 
   function renderRows() {
+    renderMediaNavigation();
     $("files-list").replaceChildren();
     if (!folder) return;
     const filter = $("files-filter").value.toLocaleLowerCase();
@@ -93,6 +97,71 @@
     }
     status("files-status", !entries.length ? (filter ? "Nenhum arquivo com esse nome." : "Esta pasta está vazia.") : folder.truncated ? "Mostrando os primeiros 2.000 itens desta pasta." : "");
   }
+
+  function mediaEntries() {
+    const filter = $("files-filter").value.toLocaleLowerCase();
+    return (folder?.entries || []).filter((entry) => !entry.directory && mediaKind(entry.name) && entry.name.toLocaleLowerCase().includes(filter));
+  }
+
+  function renderMediaNavigation() {
+    const entries = mediaEntries();
+    const index = entries.findIndex((entry) => entry.path === file?.path);
+    $("file-media-nav").hidden = !file || !mediaKind(file.name) || index < 0 || entries.length < 2;
+    $("file-media-position").textContent = index < 0 ? "" : `${index + 1} / ${entries.length}`;
+    $("file-media-prev").disabled = index <= 0;
+    $("file-media-next").disabled = index < 0 || index >= entries.length - 1;
+  }
+
+  function navigateMedia(direction) {
+    const entries = mediaEntries();
+    const index = entries.findIndex((entry) => entry.path === file?.path);
+    if (index >= 0 && entries[index + direction]) openFile(entries[index + direction].path);
+  }
+
+  $("file-media-prev").onclick = () => navigateMedia(-1);
+  $("file-media-next").onclick = () => navigateMedia(1);
+  const mediaContent = $("file-content");
+  mediaContent.addEventListener("touchstart", (event) => {
+    mediaGesture = null;
+    if (event.touches.length !== 1 || !file || !mediaKind(file.name) || $("file-media").classList.contains("zoomed")) return;
+    const touch = event.touches[0];
+    // Leave native playback controls and seeking to the browser.
+    const player = event.target.closest("video, audio");
+    if (player && (player.tagName === "AUDIO" || touch.clientY >= player.getBoundingClientRect().bottom - 64)) return;
+    mediaGesture = { x: touch.clientX, y: touch.clientY, id: touch.identifier, path: file.path, horizontal: false };
+  }, { passive: true });
+  mediaContent.addEventListener("touchmove", (event) => {
+    if (!mediaGesture) return;
+    if (event.touches.length !== 1) { mediaGesture = null; return; }
+    const touch = event.touches[0];
+    const dx = Math.abs(touch.clientX - mediaGesture.x), dy = Math.abs(touch.clientY - mediaGesture.y);
+    if (!mediaGesture.horizontal) {
+      if (Math.max(dx, dy) < 10) return;
+      if (dx <= dy * 1.5) { mediaGesture = null; return; }
+      mediaGesture.horizontal = true;
+    }
+    if (event.cancelable) event.preventDefault();
+  }, { passive: false });
+  mediaContent.addEventListener("touchend", (event) => {
+    const gesture = mediaGesture;
+    mediaGesture = null;
+    if (!gesture || event.touches.length || gesture.path !== file?.path) return;
+    const touch = Array.from(event.changedTouches).find((item) => item.identifier === gesture.id);
+    if (!touch) return;
+    const dx = touch.clientX - gesture.x, dy = touch.clientY - gesture.y;
+    if (Math.abs(dx) < 48 || Math.abs(dx) <= Math.abs(dy) * 1.5) return;
+    // A swipe must not also toggle image zoom or video playback.
+    suppressMediaClickUntil = performance.now() + 500;
+    if (event.cancelable) event.preventDefault();
+    navigateMedia(dx < 0 ? 1 : -1);
+  }, { passive: false });
+  mediaContent.addEventListener("touchcancel", () => { mediaGesture = null; }, { passive: true });
+  mediaContent.addEventListener("click", (event) => {
+    if (performance.now() < suppressMediaClickUntil) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
 
   async function browse(path = ".") {
     const generation = ++directoryGeneration;

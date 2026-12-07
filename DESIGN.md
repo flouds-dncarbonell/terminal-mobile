@@ -57,6 +57,12 @@ Uma seta âmbar de 44 px em cada linha e no cabeçalho baixa o original, inclusi
 formatos sem prévia. Nomes longos quebram na lista e truncam no cabeçalho.
 Sem novas animações ou dependências.
 
+Mídias (30/11/2026): deslizar horizontalmente na prévia abre a mídia anterior
+ou seguinte da lista filtrada da pasta, sem voltar aos arquivos. Setas de 44 px
+e contador oferecem a mesma navegação. A sequência termina nas extremidades;
+pastas e documentos ficam fora dela. Imagens ampliadas mantêm a rolagem livre,
+e controles nativos de áudio/vídeo preservam os gestos de reprodução e busca.
+
 Anexos (25/10/2026): mesma direção utilitária, DFII 14, tokens oliva/âmbar e
 Space/Plex. Um clipe âmbar fica fixo à esquerda das teclas, sem depender da
 rolagem horizontal. A folha reutiliza o padrão existente, com duas ações
@@ -64,3 +70,7 @@ rolagem horizontal. A folha reutiliza o padrão existente, com duas ações
 em alvos de 44 px. A ação principal adiciona ao rascunho, sem enviar a mensagem.
 Não há nova animação. Estado de envio e falhas usam texto anunciado por leitor
 de tela; a prévia é mantida quando há falha para permitir nova tentativa.
+
+Retomada de sessões: “Precisa de você” usa o acento âmbar dentro da folha de
+projetos. Os grupos alfabéticos priorizam projetos com abas abertas sem mudar
+a barra de abas. O apelido fica nas opções da aba, separado da ação de encerrar.
